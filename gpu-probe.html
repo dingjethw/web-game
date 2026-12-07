@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gpu probe</title></head>
+<body><pre id="out">probing...</pre>
+<script>
+(async () => {
+  const out = [];
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) { out.push('ADAPTER NULL'); }
+    else {
+      out.push('adapter.info: ' + JSON.stringify(a.info, null, 1));
+      out.push('limits.maxBufferSize: ' + a.limits.maxBufferSize);
+    }
+  } catch (e) { out.push('ERR ' + e.message); }
+  document.getElementById('out').textContent = out.join('\n');
+})();
+</script></body></html>

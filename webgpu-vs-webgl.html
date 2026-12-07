@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>WebGPU vs WebGL2 Bench</title>
+<style>
+  body { margin:0; background:#111; color:#eee; font:14px monospace; }
+  #hud { position:fixed; top:8px; left:8px; z-index:2; background:#000a; padding:8px 12px; border-radius:6px; }
+  #hud select, #hud input { font:inherit; }
+  #fps { font-size:20px; color:#7f7; }
+  canvas { display:block; width:100vw; height:100vh; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="fps">--</div>
+  <div id="info">initializing...</div>
+  <div>
+    后端:
+    <select id="backend">
+      <option value="webgl">WebGL2</option>
+      <option value="webgpu">WebGPU</option>
+    </select>
+    实例数: <input id="count" type="range" min="1000" max="200000" step="1000" value="20000">
+    <span id="countLabel">20000</span>
+    <button id="run">切换并运行</button>
+  </div>
+</div>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const canvas = document.getElementById('c');
+const $ = id => document.getElementById(id);
+
+// shared per-instance data: position(3) + color(3)
+function makeInstances(n) {
+  const d = new Float32Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    const r = 50 * Math.cbrt(Math.random());
+    const t = Math.random() * Math.PI * 2, p = Math.acos(2 * Math.random() - 1);
+    d[i*6+0] = r * Math.sin(p) * Math.cos(t);
+    d[i*6+1] = r * Math.sin(p) * Math.sin(t);
+    d[i*6+2] = r * Math.cos(p);
+    d[i*6+3] = Math.random(); d[i*6+4] = Math.random(); d[i*6+5] = Math.random();
+  }
+  return d;
+}
+
+// cube: 36 verts, pos(3)+normal(3)
+function makeCube() {
+  const p = [], f = (a,b,c,d) => { p.push(...a,...b,...d, ...b,...c,...d); };
+  const q = (a,b,c,d) => f(a,b,c,d); // quad ccw
+  const v = [];
+  for (const s of [-1,1]) for (const x of [-1,1]) for (const y of [-1,1]) for (const z of [-1,1]) {}
+  // simpler: 6 faces
+  const faces = [
+    [[-1,-1, 1],[ 1,-1, 1],[ 1, 1, 1],[-1, 1, 1]],
+    [[-1,-1,-1],[-1, 1,-1],[ 1, 1,-1],[ 1,-1,-1]],
+    [[-1, 1,-1],[-1, 1, 1],[ 1, 1, 1],[ 1, 1,-1]],
+    [[-1,-1,-1],[ 1,-1,-1],[ 1,-1, 1],[-1,-1, 1]],
+    [[ 1,-1,-1],[ 1, 1,-1],[ 1, 1, 1],[ 1,-1, 1]],
+    [[-1,-1,-1],[-1,-1, 1],[-1, 1, 1],[-1, 1,-1]],
+  ];
+  for (const [a,b,c,d] of faces) {
+    const n = [ (b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]),
+                (b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]),
+                (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]) ];
+    for (const v of [a,b,d, b,c,d]) p.push(v[0],v[1],v[2], n[0],n[1],n[2]);
+  }
+  return new Float32Array(p);
+}
+const CUBE = makeCube();
+
+function viewProj(t, w, h) {
+  // rotate scene slowly; perspective 60deg; camera z=120
+  const a = t * 0.0002;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const f = 1 / Math.tan(Math.PI/6), near=0.1, far=500, asp=w/h;
+  // rotY * persp combined, column-major-ish; we just hand it to each backend in its layout
+  return { asp, f, near, far, ca, sa };
+}
+
+//---------------- WebGL2 ----------------
+let glState = null;
+function initGL(count) {
+  const gl = canvas.getContext('webgl2');
+  if (!gl) throw new Error('WebGL2 unavailable');
+  const vs = `#version 300 es
+layout(location=0) in vec3 pos; layout(location=1) in vec3 nrm;
+layout(location=2) in vec3 ipos; layout(location=3) in vec3 icol;
+uniform mat4 uMVP;
+out vec3 vN; out vec3 vC;
+void main(){ vN=nrm; vC=icol; gl_Position = uMVP * vec4(pos*0.4+ipos,1.0); }`;
+  const fs = `#version 300 es
+precision mediump float;
+in vec3 vN; in vec3 vC; out vec4 o;
+void main(){ vec3 n=normalize(vN); float l=0.3+0.7*max(dot(n,normalize(vec3(0.5,0.8,0.6))),0.0); o=vec4(vC*l,1.0); }`;
+  const compile = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+
+  const inst = makeInstances(count);
+  const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, CUBE, gl.STATIC_DRAW);
+  const ibo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ARRAY_BUFFER, inst, gl.STATIC_DRAW);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ibo);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2,3,gl.FLOAT,false,24,0); gl.vertexAttribDivisor(2,1);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3,3,gl.FLOAT,false,24,12); gl.vertexAttribDivisor(3,1);
+
+  gl.enable(gl.DEPTH_TEST);
+  glState = { gl, prog, count };
+}
+
+function mvpGL(t, w, h) {
+  const { asp, f, near, far, ca, sa } = viewProj(t, w, h);
+  // column-major perspective with rotY baked in; camera at z=120 looking at origin
+  const cz = 120;
+  return new Float32Array([
+    f*ca/asp, 0, -f*sa/asp, 0,
+    0, f, 0, 0,
+    -ca*sa, 0, -sa*sa - (far+near)/(far-near), -1,
+    0, 0, (2*far*near)/(far-near) + cz, cz,
+  ]);
+}
+
+function frameGL(t) {
+  const { gl, prog, count } = glState;
+  const w = canvas.width, h = canvas.height;
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.05,0.05,0.08,1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(prog);
+  gl.uniformMatrix4fv(gl.getUniformLocation(prog,'uMVP'), false, mvpGL(t, w, h));
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count);
+}
+
+//---------------- WebGPU ----------------
+let gpuState = null;
+const WGSL = `
+struct U { mvp : mat4x4<f32> };
+@group(0) @binding(0) var<uniform> u : U;
+struct VIn {
+  @location(0) pos : vec3<f32>, @location(1) nrm : vec3<f32>,
+  @location(2) ipos : vec3<f32>, @location(3) icol : vec3<f32>,
+};
+struct VOut { @builtin(position) pos : vec4<f32>, @location(0) nrm : vec3<f32>, @location(1) col : vec3<f32> };
+@vertex fn vs(v : VIn) -> VOut {
+  var o : VOut;
+  o.pos = u.mvp * vec4<f32>(v.pos * 0.4 + v.ipos, 1.0);
+  o.nrm = v.nrm; o.col = v.icol;
+  return o;
+}
+@fragment fn fs(v : VOut) -> @location(0) vec4<f32> {
+  let n = normalize(v.nrm);
+  let l = 0.3 + 0.7 * max(dot(n, normalize(vec3<f32>(0.5,0.8,0.6))), 0.0);
+  return vec4<f32>(v.col * l, 1.0);
+}`;
+
+async function initGPU(count) {
+  if (!navigator.gpu) throw new Error('WebGPU unavailable');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('No WebGPU adapter');
+  const device = await adapter.requestDevice();
+  const ctx = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: 'opaque' });
+
+  const mod = device.createShaderModule({ code: WGSL });
+  const pipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: mod, entryPoint: 'vs', buffers: [
+      { arrayStride: 24, attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }] },
+      { arrayStride: 24, stepMode: 'instance', attributes: [
+          { shaderLocation: 2, offset: 0, format: 'float32x3' },
+          { shaderLocation: 3, offset: 12, format: 'float32x3' }] },
+    ]},
+    fragment: { module: mod, entryPoint: 'fs', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  });
+
+  const inst = makeInstances(count);
+  const vbo = device.createBuffer({ size: CUBE.byteLength, usage: GPUBufferUsage.VERTEX });
+  device.queue.writeBuffer(vbo, 0, CUBE);
+  const ibo = device.createBuffer({ size: inst.byteLength, usage: GPUBufferUsage.VERTEX });
+  device.queue.writeBuffer(ibo, 0, inst);
+  const ubo = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: ubo } }] });
+  const depth = device.createTexture({ size: [canvas.width, canvas.height],
+    format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  gpuState = { device, ctx, pipe, vbo, ibo, ubo, bind, depth, count };
+}
+
+function mvpGPU(t, w, h) {
+  // row-major for WGSL mat4x4 (same math as GL version)
+  return mvpGL(t, w, h);
+}
+
+function frameGPU(t) {
+  const s = gpuState;
+  const w = canvas.width, h = canvas.height;
+  if (s.depth.width !== w || s.depth.height !== h) {
+    s.depth.destroy();
+    s.depth = s.device.createTexture({ size: [w, h], format: 'depth24plus',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  }
+  s.device.queue.writeBuffer(s.ubo, 0, mvpGPU(t, w, h));
+  const enc = s.device.createCommandEncoder();
+  const pass = enc.beginRenderPass({
+    colorAttachments: [{ view: s.ctx.getCurrentTexture().createView(),
+      loadOp: 'clear', storeOp: 'store', clearValue: { r:0.05, g:0.05, b:0.08, a:1 } }],
+    depthStencilAttachment: { view: s.depth.createView(), depthLoadOp: 'clear',
+      depthStoreOp: 'store', depthClearValue: 1 },
+  });
+  pass.setPipeline(s.pipe);
+  pass.setBindGroup(0, s.bind);
+  pass.setVertexBuffer(0, s.vbo);
+  pass.setVertexBuffer(1, s.ibo);
+  pass.draw(36, s.count);
+  pass.end();
+  s.device.queue.submit([enc.finish()]);
+}
+
+//---------------- harness ----------------
+let raf = null, frames = 0, t0 = 0, running = null;
+
+function resize() {
+  canvas.width = innerWidth * devicePixelRatio;
+  canvas.height = innerHeight * devicePixelRatio;
+}
+addEventListener('resize', resize);
+
+async function start() {
+  if (raf) cancelAnimationFrame(raf);
+  glState = gpuState = null;
+  resize();
+  const backend = $('backend').value;
+  const count = +$('count').value;
+  $('countLabel').textContent = count;
+  try {
+    const frame = backend === 'webgpu'
+      ? (await initGPU(count), frameGPU)
+      : (initGL(count), frameGL);
+    running = backend;
+    frames = 0; t0 = performance.now();
+    const loop = () => { frame(performance.now()); frames++; raf = requestAnimationFrame(loop); };
+    loop();
+    setInterval(() => {
+      const now = performance.now(), dt = now - t0;
+      if (dt > 0 && running) {
+        const fps = frames * 1000 / dt;
+        $('fps').textContent = fps.toFixed(1) + ' FPS  (' + (dt/frames).toFixed(2) + ' ms/frame)';
+        $('info').textContent = running + ' · ' + count.toLocaleString() + ' instances · '
+          + (count*12).toLocaleString() + ' triangles';
+        frames = 0; t0 = now;
+      }
+    }, 1000);
+  } catch (e) {
+    $('fps').textContent = 'ERROR';
+    $('info').textContent = e.message;
+  }
+}
+$('run').onclick = start;
+const q = new URLSearchParams(location.search);
+if (q.get('backend')) $('backend').value = q.get('backend');
+if (q.get('count')) $('count').value = q.get('count');
+start();
+</script>
+</body>
+</html>

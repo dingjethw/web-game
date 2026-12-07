@@ -1,0 +1,14 @@
+# Big binaries / runtime artifacts (see README for how to get them)
+node.exe
+dist-pkg/node.exe
+dist-pkg/assets/
+assets/
+firefox/
+ff-profile/
+.chrome-webgpu/
+.chrome-webgl/
+dist-pkg/.chrome-webgpu/
+dist-pkg/.chrome-webgl/
+*.mp4
+*.zip
+__pycache__/

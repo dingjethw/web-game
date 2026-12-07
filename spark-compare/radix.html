@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style> body {margin: 0;} #fps { position:fixed; top:10px; right:10px; color:#7f7;
+  font:bold 22px monospace; background:#000a; padding:6px 10px; border-radius:6px; z-index:9; } </style>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.js",
+      "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.js",
+      "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.tsl.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/",
+      "@sparkjsdev/radix": "https://cdn.jsdelivr.net/npm/@sparkjsdev/radix@0.0.1/dist/radix.module.js"
+    }
+  }
+</script>
+</head>
+<body>
+<div id="fps">--</div>
+<script>
+  window.addEventListener('error', e => document.getElementById('fps').textContent = 'ERR: ' + e.message);
+  window.addEventListener('unhandledrejection', e => document.getElementById('fps').textContent = 'ERR: ' + e.reason);
+</script>
+<script type="module">
+  import * as THREE from "three";
+  import { GpuArrays, SplatCollection, SplatRenderer, createRenderer, loadSplats } from "@sparkjsdev/radix";
+
+  const fpsEl = document.getElementById('fps');
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 1000);
+  const renderer = await createRenderer();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  const splatURL = "https://storage.googleapis.com/forge-dev-public/asundqui/radix/261009/rdx/butterfly-ai.rdx";
+  const data = await loadSplats(splatURL);
+  const butterfly = new THREE.Object3D();
+  butterfly.rotation.x = Math.PI;
+  butterfly.position.set(0, 0, -3);
+  scene.add(butterfly);
+
+  const collection = new SplatCollection([
+    SplatCollection.arrays(GpuArrays.fromData(renderer, data), { matrixWorld: butterfly.matrixWorld }),
+  ]);
+  scene.add(new SplatRenderer({ renderer, collection }));
+
+  let frames = 0, t0 = performance.now();
+  renderer.setAnimationLoop(function animate(time) {
+    renderer.render(scene, camera);
+    butterfly.rotation.y += 0.01;
+    frames++;
+    const dt = performance.now() - t0;
+    if (dt >= 1000) {
+      fpsEl.textContent = (frames * 1000 / dt).toFixed(1) + ' FPS';
+      frames = 0; t0 = performance.now();
+    }
+  });
+</script>
+</body>
+</html>
